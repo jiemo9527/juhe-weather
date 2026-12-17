@@ -1,0 +1,12 @@
+{
+  "appId": "top.jie02.juheweather",
+  "appName": "聚合天气",
+  "webDir": "www",
+  "android": { "backgroundColor": "#3d7bd9" },
+  "plugins": {
+    "SystemBars": { "insetsHandling": "css", "style": "DARK", "initialViewportFitValueHint": "cover" },
+    "SplashScreen": { "launchAutoHide": false, "backgroundColor": "#3d7bd9", "showSpinner": false, "androidScaleType": "CENTER_CROP" },
+    "CapacitorHttp": { "enabled": false },
+    "CapacitorCookies": { "enabled": true }
+  }
+}
