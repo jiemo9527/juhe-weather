@@ -1,5 +1,6 @@
 // 聚合天气 App 主逻辑
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
+const WeatherCard = registerPlugin('WeatherCard');
 import { Preferences } from '@capacitor/preferences';
 import { Geolocation } from '@capacitor/geolocation';
 import { SplashScreen } from '@capacitor/splash-screen';
@@ -54,28 +55,39 @@ async function load(loc, { force = false } = {}) {
   if (old?.loading && !force) return; // 正在加载，不重复发起
   const enabled = SOURCES.filter((s) => S.settings.sources[s.id]);
   // 缓存新鲜且每个启用的源都已有结果才跳过
-  const complete = old && enabled.every((s) => old.sources[s.id] && !old.sources[s.id].pending && (old.sources[s.id].ok || old.sources[s.id].skip));
+  const complete = old && enabled.every(({ id }) => {
+    const r = old.sources[id];
+    // 1.0.0 的和风缓存仅有实况和逐日；升级后需要拉取逐时数据。
+    return r && !r.stale && !r.pending && (r.skip || (r.ok && (id !== 'qweather' || r.hourly?.length > 0)));
+  });
   if (!force && complete && Date.now() - old.at < 10 * 60e3) return;
   const my = (gen[key] = (gen[key] || 0) + 1);
-  const d = { sources: {}, at: Date.now(), loading: true };
-  for (const s of enabled) d.sources[s.id] = old?.sources?.[s.id]?.ok ? { ...old.sources[s.id], stale: true, pending: true } : { id: s.id, pending: true };
+  const d = { sources: {}, at: old?.at || 0, loading: true };
+  for (const s of enabled) {
+    const prev = old?.sources?.[s.id];
+    d.sources[s.id] = prev?.ok ? { ...prev, sampleAt: prev.sampleAt ?? old.at, stale: true, pending: true } : { id: s.id, pending: true };
+  }
   S.data[key] = d;
   if (cur()?.key === key) render();
   const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r({ ok: false, error: '超时' }), ms))]);
   await Promise.all(enabled.map((s) => withTimeout(fetchSource(s, loc), 30000).then((r) => {
     if (gen[key] !== my) return;
     // 失败时保留旧数据（标记为过期）
-    d.sources[s.id] = !r.ok && old?.sources?.[s.id]?.ok ? { ...old.sources[s.id], stale: true, lastError: r.error } : r;
+    const previous = d.sources[s.id];
+    d.sources[s.id] = !r.ok && previous.ok
+      ? { ...previous, pending: false, lastError: r.error }
+      : r.ok ? { ...r, sampleAt: Date.now() } : r;
     if (cur()?.key === key) render();
   })));
   if (gen[key] !== my) return;
-  d.loading = false; d.at = Date.now();
+  d.loading = false;
+  if (Object.values(d.sources).some(s => s.ok && !s.stale)) d.at = Date.now();
   saveCache();
   if (cur()?.key === key) { render(); stopPtr(); }
 }
 function saveCache() {
   const slim = {};
-  for (const [k, v] of Object.entries(S.data)) slim[k] = { at: v.at, sources: Object.fromEntries(Object.entries(v.sources).filter(([, s]) => s.ok).map(([id, s]) => [id, { ...s, stale: false, pending: false }])) };
+  for (const [k, v] of Object.entries(S.data)) slim[k] = { at: v.at, sources: Object.fromEntries(Object.entries(v.sources).filter(([, s]) => s.ok).map(([id, s]) => [id, { ...s, stale: !!(s.stale || s.pending), pending: false }])) };
   store.set('cache', slim);
 }
 
@@ -217,10 +229,11 @@ function render() {
       lines += `<path d="${p}" stroke="${x.meta.color}" stroke-width="1.2" fill="none" opacity=".75"/>`;
     }
     h += `<div style="display:flex;flex-direction:column;min-width:${A.hours.length * W}px">`;
-    h += `<div style="display:flex">${A.hours.map((x, i) => { const hr = x.time.slice(11, 13); const isNight = hr < A.sunrise.slice(0, 2) || hr >= A.sunset.slice(0, 2); return `<div class="hr${i === 0 ? ' now' : ''}"><div class="h">${i === 0 ? '现在' : x.time.endsWith('T00:00') ? x.time.slice(5, 10).replace('-', '/') : hr + '时'}</div><div class="ic">${icon(x.text, isNight)}</div><div class="p">${x.pop > 0 ? r0(x.pop) + '%' : ''}</div></div>`; }).join('')}</div>`;
+    h += `<div style="display:flex">${A.hours.map((x, i) => { const hr = x.time.slice(11, 13); const isNight = hr < A.sunrise.slice(0, 2) || hr >= A.sunset.slice(0, 2); return `<div class="hr${i === 0 ? ' now' : ''}"><div class="h">${i === 0 ? '现在' : x.time.endsWith('T00:00') ? x.time.slice(5, 10).replace('-', '/') : hr + '时'}</div><div class="ic">${icon(x.text, isNight)}</div><div class="condition">${esc(x.text || '–')}</div><div class="p">${x.pop > 0 ? r0(x.pop) + '%' : ''}</div></div>`; }).join('')}</div>`;
     h += `<svg class="hcurve" viewBox="0 0 ${A.hours.length * W} ${H}" preserveAspectRatio="none" style="width:${A.hours.length * W}px;height:${H}px;overflow:visible">${lines}<path d="${path}" stroke="#fff" stroke-width="2.5" fill="none" stroke-linejoin="round"/></svg>`;
     h += `<div style="display:flex">${A.hours.map((x) => `<div class="hr"><div class="tv">${r0(x.temp)}°</div></div>`).join('')}</div></div></div>`;
-    h += `<div class="hsrc">${A.hs.map((x) => `<span data-line="${x.meta.id}" class="${S.hiddenLines.has(x.meta.id) ? '' : 'on'}"><span class="dot" style="background:${x.meta.color}"></span>${esc(x.meta.short)}</span>`).join('')}</div></div>`;
+    h += `<div class="hsrc">${A.hs.map((x) => `<span data-line="${x.meta.id}" class="${S.hiddenLines.has(x.meta.id) ? '' : 'on'}"><span class="dot" style="background:${x.meta.color}"></span>${esc(x.meta.short)}</span>`).join('')}</div>`;
+    h += `<div class="hour-heading">各源逐小时对比<small>左右滑动查看</small></div>${hourTable(A.hs, A.hours.map(v => v.time), '各源逐小时对比')}</div>`;
   }
 
   // 15 天
@@ -262,9 +275,16 @@ function render() {
   h += `<div class="foot">${ts ? `${ts} 更新 · ` : ''}数据来自 和风 / 彩云 / 墨迹 / Apple / AccuWeather<br>温度取各源中位数，仅供参考</div>`;
 
   const sc = $('#scroller'), y = sc.scrollTop, hx = $('#hours')?.scrollLeft || 0;
+  const left = $('#content .hour-compare')?.scrollLeft || 0;
   $('#content').innerHTML = h;
+  if ($('#content .hour-compare')) $('#content .hour-compare').scrollLeft = left;
   sc.scrollTop = y; if ($('#hours')) $('#hours').scrollLeft = hx;
   bindHome(A);
+  if ($('#srcPage').classList.contains('on')) renderSrcPage();
+  if ($('#sheet').classList.contains('on')) {
+    const day = A.days.findIndex(d => d.date === $('#sheet').dataset.date);
+    if (day >= 0) openDay(A, day, true);
+  }
 }
 
 function bindHome(A) {
@@ -298,8 +318,30 @@ function setBg(text, night) {
 }
 
 // ---------- 底部弹层：某日各源 ----------
-function openDay(A, i) {
-  tap();
+function hourCell(v) {
+  if (!v) return '<td class="no-hour" aria-label="暂无预报">·</td>';
+  const pop = Number.isFinite(v.pop) && v.pop >= 0 && v.pop <= 100
+    ? `<span class="hour-pop" aria-label="降水概率 ${r0(v.pop)}%"><svg aria-hidden="true" viewBox="0 0 12 16"><path d="M6 1C4 4 1 7 1 10a5 5 0 0 0 10 0C11 7 8 4 6 1Z"/></svg>${r0(v.pop)}%</span>` : '';
+  return `<td><b>${Number.isFinite(v.temp) ? r0(v.temp) + '°' : '–'}</b><span class="hour-text">${esc(v.text || '–')}</span>${pop}</td>`;
+}
+
+function hourTable(sources, times, label) {
+  const columns = times.map((time, i) => {
+    const date = time.slice(0, 10);
+    const showDay = i === 0 || times[i-1].slice(0, 10) !== date;
+    return `<th scope="col">${showDay ? esc(date.slice(5).replace('-', '/')) + ' ' : ''}${esc(time.slice(11,13))}时</th>`;
+  }).join('');
+  const rows = sources.map(({ meta, r }) => {
+    const byTime = new Map(r.hourly.map(h => [h.time, h]));
+    if (!times.some(t => byTime.has(t))) return '';
+    return `<tr><th scope="row"><span class="dot" style="background:${meta.color}"></span> ${esc(meta.short)}</th>${times.map(t => hourCell(byTime.get(t))).join('')}</tr>`;
+  }).join('');
+  return `<div class="hscr hour-compare" tabindex="0" role="region" aria-label="${esc(label)}"><table><thead><tr><th scope="col">来源</th>${columns}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function openDay(A, i, updating = false) {
+  if (!updating) tap();
+  const left = updating ? $('#sheetBody .hour-compare')?.scrollLeft || 0 : 0;
   const d = A.days[i], x = new Date(d.date + 'T00:00:00');
   const label = i === 0 ? '今天' : i === 1 ? '明天' : '周' + WK[x.getDay()];
   let h = `<div class="sh-h"><b>${label} ${d.date.slice(5).replace('-', '/')}</b><span>${d.n} 个数据源${d.spread ? ` · 最高温分歧 ${d.spread}°` : ''}</span></div>`;
@@ -307,14 +349,11 @@ function openDay(A, i) {
   for (const { s, v } of d.rows) h += `<tr><td><span class="dot" style="background:${s.color}"></span> ${esc(s.short)}</td><td class="hi2">${r0(v.max)}°</td><td class="lo2">${r0(v.min)}°</td><td>${esc(v.day || '–')}</td><td>${esc(v.night || '–')}</td><td>${v.pop != null ? r0(v.pop) + '%' : '–'}</td></tr>`;
   h += `<tr><td><b>中位数</b></td><td class="hi2"><b>${r0(d.max)}°</b></td><td class="lo2"><b>${r0(d.min)}°</b></td><td colspan="3"></td></tr></table>`;
   // 当日逐小时（各源）
-  const hrs = A.hs.map((x) => ({ s: x.meta, list: x.r.hourly.filter((h) => h.time.startsWith(d.date)) })).filter((x) => x.list.length);
-  if (hrs.length) {
-    const times = [...new Set(hrs.flatMap((x) => x.list.map((h) => h.time)))].sort();
-    h += `<div class="gh">当日逐小时</div><div class="hscr"><table class="stab"><tr><th></th>${times.map((t) => `<th>${t.slice(11, 13)}时</th>`).join('')}</tr>`;
-    for (const x of hrs) { const m = new Map(x.list.map((h) => [h.time, h])); h += `<tr><td><span class="dot" style="background:${x.s.color}"></span> ${esc(x.s.short)}</td>${times.map((t) => { const v = m.get(t); return `<td>${v ? r0(v.temp) + '°' : '·'}</td>`; }).join('')}</tr>`; }
-    h += `</table></div>`;
-  }
+  const times = [...new Set(A.hs.flatMap(x => x.r.hourly.map(v => v.time)).filter(t => t.startsWith(d.date)))].sort();
+  if (times.length) h += `<div class="gh">当日逐小时</div>${hourTable(A.hs, times, '当日逐小时对比')}`;
   $('#sheetBody').innerHTML = h;
+  $('#sheet').dataset.date = d.date;
+  if ($('#sheetBody .hour-compare')) $('#sheetBody .hour-compare').scrollLeft = left;
   $('#mask').classList.add('on'); $('#sheet').classList.add('on');
 }
 function closeSheet() { $('#mask').classList.remove('on'); $('#sheet').classList.remove('on'); }
@@ -334,13 +373,16 @@ function renderSrcPage() {
     h += `<div class="row"><div><div class="rk"><span class="dot" style="background:${meta.color}"></span> ${esc(meta.name)}</div><div class="rd">${r.ok ? `${r.daily?.length || 0} 天 · ${r.hourly?.length || 0} 小时 · ${esc(r.note || '')}` : ''}</div></div><div class="rv">${st}</div></div>`;
   }
   h += `</div>`;
+  if (A.hours.length) h += `<div class="gh">逐小时对比</div>${hourTable(A.hs, A.hours.map(v => v.time), '逐小时对比')}`;
   if (A.days.length) {
-    h += `<div class="gh">逐日最高 / 最低温对比</div><div class="hscr"><table class="stab"><tr><th>来源</th>${A.days.map((d, i) => `<th>${i === 0 ? '今天' : i === 1 ? '明天' : d.date.slice(5).replace('-', '/')}</th>`).join('')}</tr>`;
-    for (const { meta, r } of A.ok) h += `<tr><td><span class="dot" style="background:${meta.color}"></span> ${esc(meta.short)}</td>${A.days.map((d) => { const v = r.daily.find((x) => x.date === d.date); return `<td>${v ? `<span class="hi2">${r0(v.max)}</span>/<span class="lo2">${r0(v.min)}</span>` : '·'}</td>`; }).join('')}</tr>`;
+    h += `<div class="gh">逐日天气与高低温对比</div><div class="hscr"><table class="stab"><tr><th>来源</th>${A.days.map((d, i) => `<th>${i === 0 ? '今天' : i === 1 ? '明天' : d.date.slice(5).replace('-', '/')}</th>`).join('')}</tr>`;
+    for (const { meta, r } of A.ok) h += `<tr><td><span class="dot" style="background:${meta.color}"></span> ${esc(meta.short)}</td>${A.days.map((d) => { const v = r.daily.find((x) => x.date === d.date); return `<td>${v ? `<span class="hi2">${r0(v.max)}</span>/<span class="lo2">${r0(v.min)}</span><span class="daily-weather">${esc([v.day, v.night].filter((w, i, a) => w && a.indexOf(w) === i).join('转') || '–')}</span>` : '·'}</td>`; }).join('')}</tr>`;
     h += `<tr><td><b>中位</b></td>${A.days.map((d) => `<td><b><span class="hi2">${r0(d.max)}</span>/<span class="lo2">${r0(d.min)}</span></b></td>`).join('')}</tr></table></div>`;
   }
   h += `<div class="ver">和风、墨迹仅覆盖国内；Apple 数据经服务器中转获取。<br>各源数据均来自其公开网页 / 客户端接口，仅供个人参考。</div>`;
+  const positions = $$('#srcBody .hscr').map(el => el.scrollLeft);
   $('#srcBody').innerHTML = h;
+  $$('#srcBody .hscr').forEach((el,i) => { el.scrollLeft = positions[i] || 0; });
 }
 
 // ---------- 城市圆点 & 左右滑动切换 ----------
@@ -466,8 +508,11 @@ function renderSettings() {
   let h = `<div class="gh">数据源</div><div class="group">${SOURCES.map((s) => `<div class="row" data-tog="${s.id}"><div><div class="rk"><span class="dot" style="background:${s.color}"></span> ${esc(s.name)}</div><div class="rd">${s.cnOnly ? '仅国内城市' : '全球'}${s.viaServer ? ' · 经服务器' : ' · 手机直连'}</div></div><div class="sw ${st.sources[s.id] ? 'on' : ''}"></div></div>`).join('')}</div>`;
   h += `<div class="gh">主数据（首页大字温度、15 天预报的取值）</div><div class="group">${[['median', '多源中位数', '推荐：减少单一来源偏差'], ...SOURCES.map((s) => [s.id, s.name, '以该源为准，缺失时用中位数'])].map(([k, n, d]) => `<div class="row" data-prim="${k}"><div><div class="rk">${esc(n)}</div><div class="rd">${d}</div></div><div class="rv" style="color:var(--acc);font-size:18px">${st.primary === k ? '✓' : ''}</div></div>`).join('')}</div>`;
   h += `<div class="gh">显示</div><div class="group"><div class="row" data-set="effects"><div class="rk">天气动效</div><div class="sw ${st.effects ? 'on' : ''}"></div></div><div class="row" data-set="autoLocate"><div><div class="rk">启动时自动定位</div><div class="rd">更新“当前位置”城市</div></div><div class="sw ${st.autoLocate ? 'on' : ''}"></div></div></div>`;
-  h += `<div class="gh">其它</div><div class="group"><div class="row" id="clrCache"><div class="rk">清除缓存</div><div class="rv">${ICO.chev}</div></div><div class="row" id="aboutRow"><div class="rk">关于</div><div class="rv">v1.0.0 ${ICO.chev}</div></div></div>`;
-  h += `<div class="ver">聚合天气 v1.0.0<br>多源对比，取中位数，减少单一来源的偏差</div>`;
+  if (Capacitor.getPlatform() === 'android') {
+    h += `<div class="gh">桌面卡片</div><div class="group"><div class="row" id="addWidget"><div><div class="rk">添加逐小时预报</div><div class="rd">跟随当前城市 · 通过聚合服务后台更新</div></div><div class="rv">${ICO.chev}</div></div></div>`;
+  }
+  h += `<div class="gh">其它</div><div class="group"><div class="row" id="clrCache"><div class="rk">清除缓存</div><div class="rv">${ICO.chev}</div></div><div class="row" id="aboutRow"><div class="rk">关于</div><div class="rv">v1.1.0 ${ICO.chev}</div></div></div>`;
+  h += `<div class="ver">聚合天气 v1.1.0<br>多源对比，取中位数，减少单一来源的偏差</div>`;
   $('#settingsBody').innerHTML = h;
   $$('[data-tog]').forEach((e) => (e.onclick = () => {
     const id = e.dataset.tog; st.sources[id] = !st.sources[id];
@@ -476,6 +521,12 @@ function renderSettings() {
   }));
   $$('[data-prim]').forEach((e) => (e.onclick = () => { st.primary = e.dataset.prim; store.set('settings', st); tap(); renderSettings(); render(); }));
   $$('[data-set]').forEach((e) => (e.onclick = () => { const k = e.dataset.set; st[k] = !st[k]; store.set('settings', st); tap(); renderSettings(); if (k === 'effects') { lastBg = ''; render(); } }));
+  const addWidget = $('#addWidget');
+  if (addWidget) addWidget.onclick = async () => {
+    tap();
+    const result = await WeatherCard.pin().catch(() => null);
+    if (!result?.requested) toast('长按桌面 → 小组件 → 聚合天气');
+  };
   $('#clrCache').onclick = () => { S.data = {}; store.set('cache', {}); toast('缓存已清除'); if (cur()) load(cur(), { force: true }); };
   $('#aboutRow').onclick = () => toast('数据来自各家公开接口，仅供参考');
 }

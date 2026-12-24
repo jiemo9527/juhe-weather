@@ -8,7 +8,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(WeatherCardPlugin.class);
         super.onCreate(savedInstanceState);
+        HourlyWidget.observe(getApplicationContext());
         EdgeToEdge.enable(this);
     }
 }

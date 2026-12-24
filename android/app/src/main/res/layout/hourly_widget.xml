@@ -1,0 +1,22 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/card" android:orientation="vertical" android:gravity="center_vertical"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:paddingHorizontal="10dp" android:background="@drawable/hourly_surface">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="36dp"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/city" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:paddingStart="5dp" android:paddingEnd="2dp"
+            android:singleLine="true" android:ellipsize="end" android:textColor="#FFFFFF"
+            android:textSize="15sp" android:textStyle="bold" android:text="@string/app_name" />
+        <TextView android:id="@+id/stamp" android:layout_width="wrap_content"
+            android:layout_height="wrap_content" android:textSize="11sp" android:textColor="#D1E7FF" />
+        <TextView android:id="@+id/refresh" android:layout_width="36dp" android:layout_height="match_parent"
+            android:gravity="center" android:contentDescription="@string/hourly_refresh"
+            android:text="@string/hourly_arrow" android:textSize="22sp" android:textColor="#FFFFFF" />
+    </LinearLayout>
+    <TextView android:id="@+id/empty" android:layout_width="match_parent" android:layout_height="64dp"
+        android:gravity="center" android:textSize="13sp" android:textColor="#DCEDFF" android:text="@string/hourly_empty" />
+    <LinearLayout android:id="@+id/hours" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:gravity="center" android:orientation="horizontal"
+        android:paddingBottom="5dp" android:visibility="gone" />
+</LinearLayout>

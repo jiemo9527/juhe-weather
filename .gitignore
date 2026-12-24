@@ -5,4 +5,12 @@ android/.gradle/
 android/local.properties
 keystore/
 *.log
-art/*.apk
+*.apk
+*.jks
+*.keystore
+*.p12
+signing.properties
+.env*
+.vercel/
+*.bundle.mjs
+android/app/google-services.json

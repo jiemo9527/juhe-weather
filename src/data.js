@@ -1,3 +1,4 @@
+import { qweatherHours } from './qweather-hours.mjs';
 // 数据层：在手机端直接请求各数据源（用户自己的网络/IP），只有 Apple（DuckDuckGo）走服务器中转。
 // 所有请求经 CapacitorHttp（原生 OkHttp），可以自定义 UA/Cookie、无 CORS 限制。
 import { CapacitorHttp, Capacitor } from '@capacitor/core';
@@ -88,7 +89,7 @@ async function srcQweather(loc) {
   const g = (re) => { const m = re.exec(h); return m ? m[1] : null; };
   return {
     current: { temp: cur ? +cur[1] : null, text: cur ? cur[2].trim() : null, humidity: num(g(/<p>(\d+)%<\/p>\s*<p>相对湿度/)), feels: num(g(/<p>(-?\d+)°<\/p>\s*<p>体感温度/)) },
-    daily, hourly: [], note: g(/current-abstract">\s*([^<]*?)\s*<\/div>/s) || '',
+    daily, hourly: qweatherHours(h, QW_ICON, loc.shift), note: g(/current-abstract">\s*([^<]*?)\s*<\/div>/s) || '',
   };
 }
 

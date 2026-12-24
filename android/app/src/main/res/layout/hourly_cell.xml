@@ -1,0 +1,8 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+    android:gravity="center" android:orientation="vertical">
+    <TextView android:id="@+id/hour" style="@style/Cell" android:textColor="#D1E7FF" />
+    <TextView android:id="@+id/degree" style="@style/Cell" android:textSize="18sp" android:textStyle="bold" />
+    <TextView android:id="@+id/sky" style="@style/Cell" />
+    <TextView android:id="@+id/pop" style="@style/Cell" android:textColor="#89E6FF" />
+</LinearLayout>

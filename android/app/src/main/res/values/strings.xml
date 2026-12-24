@@ -4,4 +4,9 @@
     <string name="title_activity_main">聚合天气</string>
     <string name="package_name">top.jie02.juheweather</string>
     <string name="custom_url_scheme">top.jie02.juheweather</string>
+    <string name="hourly_title">聚合天气 · 逐小时预报</string>
+    <string name="hourly_description">当前城市的逐小时气温、天气和降水概率，点右上角刷新</string>
+    <string name="hourly_empty">打开聚合天气，选择城市</string>
+    <string name="hourly_refresh">刷新预报</string>
+    <string name="hourly_arrow" translatable="false">↻</string>
 </resources>

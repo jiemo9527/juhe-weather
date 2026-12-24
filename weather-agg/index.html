@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多源天气聚合</title>
+<style>
+  :root{--bg:#0f1419;--card:#171d24;--line:#26303b;--fg:#e6edf3;--mute:#8b98a5;--acc:#4ea1ff;--warm:#ff8a5c;--cool:#5cc8ff;--bad:#ff6b6b}
+  @media (prefers-color-scheme:light){:root{--bg:#f5f7fa;--card:#fff;--line:#e3e8ee;--fg:#1b2430;--mute:#66727f;--acc:#1f6feb;--warm:#e8590c;--cool:#1c7ed6;--bad:#e03131}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1200px;margin:0 auto;padding:20px 16px 60px}
+  h1{font-size:20px;margin:0 0 14px;font-weight:600}
+  .bar{display:flex;gap:8px;position:relative;max-width:560px}
+  .bar input{flex:1;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);font-size:15px;outline:none}
+  .bar input:focus{border-color:var(--acc)}
+  button{padding:10px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer;font-size:14px}
+  button:hover{border-color:var(--acc)}
+  .sug{position:absolute;top:46px;left:0;right:0;background:var(--card);border:1px solid var(--line);border-radius:10px;z-index:10;overflow:hidden;display:none;box-shadow:0 8px 24px #0004}
+  .sug div{padding:8px 12px;cursor:pointer}.sug div:hover,.sug div.on{background:var(--line)}
+  .sug small{color:var(--mute);margin-left:8px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:16px}
+  .head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 18px}
+  .big{font-size:44px;font-weight:300;line-height:1}
+  .mute{color:var(--mute)}
+  .scroll{overflow-x:auto}
+  table{border-collapse:collapse;width:100%;min-width:760px}
+  th,td{padding:7px 8px;text-align:center;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{font-weight:500;color:var(--mute);font-size:12px}
+  td.src,th.src{text-align:left;position:sticky;left:0;background:var(--card);z-index:1}
+  .hi{color:var(--warm)}.lo{color:var(--cool)}
+  .t{font-variant-numeric:tabular-nums}
+  .w{font-size:12px;color:var(--mute)}
+  tr.cons td{font-weight:600;background:color-mix(in srgb,var(--acc) 8%,transparent)}
+  tr.cons td.src{background:color-mix(in srgb,var(--acc) 8%,var(--card))}
+  .dev{font-size:11px;padding:0 4px;border-radius:4px}
+  .dev.up{background:color-mix(in srgb,var(--warm) 22%,transparent)}
+  .dev.dn{background:color-mix(in srgb,var(--cool) 22%,transparent)}
+  .spread{font-size:11px;color:var(--mute)}.spread.big2{color:var(--bad)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+  .s{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+  .s b{font-weight:600}.ok{color:#2fb344}.err{color:var(--bad)}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+  .legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:6px 0 4px;font-size:12px}
+  .legend span{cursor:pointer;user-select:none}.legend span.off{opacity:.35}
+  svg text{fill:var(--mute);font-size:11px}
+  .loading{opacity:.5;pointer-events:none}
+  .foot{margin-top:18px;font-size:12px;color:var(--mute)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>多源天气聚合 <span class="mute" style="font-size:13px;font-weight:400">和风 · 彩云 · 高德 · 墨迹 · 小米 · Apple · AccuWeather</span></h1>
+  <div class="bar">
+    <input id="q" placeholder="输入城市/区县，如：上海、朝阳区、Tokyo" autocomplete="off">
+    <button id="go">查询</button>
+    <button id="loc" title="使用当前位置">📍</button>
+    <div class="sug" id="sug"></div>
+  </div>
+  <div id="out"></div>
+  <div class="foot">数据均来自各家网页或客户端公开接口，非官方 API，随时可能失效。Apple 经 DuckDuckGo、AccuWeather 经小米国际版取得。共识值为各源中位数；“分歧”为最高与最低预报之差。</div>
+</div>
+<script>
+const COLORS={qweather:'#2fb344',caiyun:'#4ea1ff',amap:'#ae3ec9',moji:'#f59f00',xiaomi:'#ff6b00',apple:'#adb5bd',accu:'#e03131'};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const r0=v=>v==null?'–':Math.round(v);
+const WK='日一二三四五六';
+let sugList=[],sugIdx=-1,timer,hidden=new Set(),last=null;
+
+async function api(p){const r=await fetch(p);const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+
+$('#q').addEventListener('input',()=>{clearTimeout(timer);const v=$('#q').value.trim();if(!v){hideSug();return}timer=setTimeout(async()=>{try{sugList=await api('/api/search?q='+encodeURIComponent(v));sugIdx=-1;showSug()}catch{}},250)});
+$('#q').addEventListener('keydown',e=>{
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(!sugList.length)return;sugIdx=(sugIdx+(e.key==='ArrowDown'?1:-1)+sugList.length)%sugList.length;showSug()}
+  else if(e.key==='Enter'){e.preventDefault();if(sugIdx>=0&&sugList[sugIdx])pick(sugList[sugIdx]);else run()}
+  else if(e.key==='Escape')hideSug()});
+document.addEventListener('click',e=>{if(!e.target.closest('.bar'))hideSug()});
+$('#go').onclick=()=>run();
+$('#loc').onclick=()=>{if(!navigator.geolocation)return alert('浏览器不支持定位');$('#loc').textContent='…';
+  navigator.geolocation.getCurrentPosition(async p=>{$('#loc').textContent='📍';try{const l=await api(`/api/geo?lat=${p.coords.latitude}&lon=${p.coords.longitude}`);if(l[0])pick(l[0]);else alert('无法识别位置')}catch(e){alert(e.message)}},
+  e=>{$('#loc').textContent='📍';alert('定位失败：'+e.message)},{timeout:10000})};
+
+function showSug(){const b=$('#sug');if(!sugList.length){hideSug();return}
+  b.innerHTML=sugList.slice(0,10).map((l,i)=>`<div data-i="${i}" class="${i===sugIdx?'on':''}">${esc(l.name)}<small>${esc(l.affiliation)}</small></div>`).join('');
+  b.style.display='block';b.querySelectorAll('div').forEach(d=>d.onclick=()=>pick(sugList[+d.dataset.i]))}
+function hideSug(){$('#sug').style.display='none'}
+async function run(){const v=$('#q').value.trim();if(!v)return;try{const l=await api('/api/search?q='+encodeURIComponent(v));if(!l.length)return render({error:'找不到：'+v});pick(l[0])}catch(e){render({error:e.message})}}
+async function pick(l){hideSug();$('#q').value=l.name;localStorage.lastLoc=JSON.stringify(l);
+  const qs=new URLSearchParams({key:l.key,name:l.name,prov:l.prov||'',lat:l.lat,lon:l.lon,shift:l.shift??28800,affiliation:l.affiliation||''});
+  $('#out').classList.add('loading');if(!last)$('#out').innerHTML='<div class="card mute">正在并行查询 7 个数据源…</div>';
+  try{render(await api('/api/forecast?'+qs))}catch(e){render({error:e.message})}finally{$('#out').classList.remove('loading')}}
+
+function render(d){
+  if(d.error){$('#out').innerHTML=`<div class="card err">${esc(d.error)}</div>`;return}
+  last=d;const ok=d.sources.filter(s=>s.ok);
+  const c0=d.consensus[0]||{};
+  const curTexts=ok.map(s=>s.current?.text).filter(Boolean);
+  const mode=curTexts.sort((a,b)=>curTexts.filter(x=>x===b).length-curTexts.filter(x=>x===a).length)[0]||'';
+  let h=`<div class="card"><div class="head"><div class="big">${r0(d.currentMedian)}°</div>
+    <div><div style="font-size:18px">${esc(d.loc.name)} <span class="mute" style="font-size:13px">${esc(d.loc.affiliation||'')}</span></div>
+    <div class="mute">${esc(mode)} · 今天 <span class="hi">${r0(c0.max)}°</span> / <span class="lo">${r0(c0.min)}°</span> · ${ok.length}/${d.sources.length} 个源可用 · ${new Date(d.fetchedAt).toLocaleTimeString()}</div></div></div></div>`;
+
+  // 逐日对比表
+  const dates=d.dates;
+  h+=`<div class="card"><b>逐日预报对比</b><div class="scroll" style="margin-top:8px"><table><thead><tr><th class="src">数据源</th>`;
+  for(const dt of dates){const x=new Date(dt+'T00:00:00');h+=`<th>${dt===d.today?'今天':'周'+WK[x.getDay()]}<br>${esc(dt.slice(5).replace('-','/'))}</th>`}
+  h+=`</tr></thead><tbody><tr class="cons"><td class="src">共识（中位数）</td>`;
+  for(const c of d.consensus){const sp=Math.max(c.maxSpread,c.minSpread);
+    h+=`<td><span class="t hi">${r0(c.max)}°</span> <span class="t lo">${r0(c.min)}°</span><br><span class="spread ${sp>=4?'big2':''}">${c.n} 源 · 分歧 ${sp}°</span></td>`}
+  h+=`</tr>`;
+  for(const s of d.sources){
+    h+=`<tr><td class="src"><span class="dot" style="background:${COLORS[s.id]}"></span>${esc(s.name)}</td>`;
+    if(!s.ok){h+=`<td colspan="${dates.length}" class="mute" style="text-align:left">${esc(s.error)}</td></tr>`;continue}
+    for(const [i,dt] of dates.entries()){const x=s.daily.find(y=>y.date===dt),c=d.consensus[i];
+      if(!x){h+=`<td class="mute">·</td>`;continue}
+      const dv=x.max!=null&&c.max!=null?Math.round(x.max)-c.max:0;
+      const w=x.day&&x.night&&x.night!==x.day?`${x.day}转${x.night}`:(x.day||x.night||'');
+      const pop=Number.isFinite(x.pop)&&x.pop>=0&&x.pop<=100?` · ${x.pop}%`:'';
+      h+=`<td><span class="t hi">${r0(x.max)}°</span> <span class="t lo">${r0(x.min)}°</span>${Math.abs(dv)>=3?` <span class="dev ${dv>0?'up':'dn'}">${dv>0?'+':''}${dv}</span>`:''}<br><span class="w">${esc(w)}${pop}</span></td>`}
+    h+=`</tr>`}
+  h+=`</tbody></table></div></div>`;
+
+  // 逐小时曲线
+  const hs=ok.filter(s=>s.hourly?.length);
+  if(hs.length){h+=`<div class="card"><b>逐小时气温</b><div class="legend" id="lg">${hs.map(s=>`<span data-id="${s.id}" class="${hidden.has(s.id)?'off':''}"><span class="dot" style="background:${COLORS[s.id]}"></span>${esc(s.name)}</span>`).join('')}</div><div id="chart"></div></div>`}
+
+  // 源状态
+  h+=`<div class="card"><b>数据源状态</b><div class="grid" style="margin-top:8px">`;
+  for(const s of d.sources){const c=s.current||{};
+    h+=`<div class="s"><span class="dot" style="background:${COLORS[s.id]}"></span><b>${esc(s.name)}</b> <span class="${s.ok?'ok':'err'}">${s.ok?'✓':'✗'}</span> <span class="mute" style="float:right">${s.ms} ms</span>
+      <div>${s.ok?`现在 <b>${r0(c.temp)}°</b> ${esc(c.text||'')}${c.feels!=null?` · 体感 ${r0(c.feels)}°`:''}${c.humidity!=null?` · 湿度 ${esc(c.humidity)}%`:''}`:''}</div>
+      <div class="mute" style="font-size:12px">${s.ok?`${s.daily.length} 天 / ${s.hourly.length} 小时`:''} ${esc(s.ok?s.note:s.error)}</div></div>`}
+  h+=`</div></div>`;
+  $('#out').innerHTML=h;
+  $('#lg')?.querySelectorAll('span[data-id]').forEach(e=>e.onclick=()=>{const id=e.dataset.id;hidden.has(id)?hidden.delete(id):hidden.add(id);e.classList.toggle('off');chart()});
+  chart();
+}
+
+function chart(){
+  const box=$('#chart');if(!box||!last)return;
+  const ser=last.sources.filter(s=>s.ok&&s.hourly?.length&&!hidden.has(s.id));
+  const now=new Date(Date.now()+ (last.loc.shift??28800)*1000).toISOString().slice(0,13)+':00';
+  const times=[...new Set(ser.flatMap(s=>s.hourly.map(h=>h.time)))].filter(t=>t>=now).sort().slice(0,48);
+  if(!times.length){box.innerHTML='<div class="mute">无数据</div>';return}
+  const W=Math.max(box.clientWidth,600),H=240,P={l:34,r:10,t:10,b:28};
+  const vals=ser.flatMap(s=>s.hourly.filter(h=>times.includes(h.time)).map(h=>h.temp)).filter(v=>v!=null);
+  let mn=Math.floor(Math.min(...vals))-1,mx=Math.ceil(Math.max(...vals))+1;
+  const X=i=>P.l+(W-P.l-P.r)*i/(times.length-1||1),Y=v=>P.t+(H-P.t-P.b)*(1-(v-mn)/(mx-mn||1));
+  let g='';const step=Math.max(1,Math.ceil((mx-mn)/6));
+  for(let v=Math.ceil(mn/step)*step;v<=mx;v+=step)g+=`<line x1="${P.l}" x2="${W-P.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${P.l-6}" y="${Y(v)+4}" text-anchor="end">${v}°</text>`;
+  times.forEach((t,i)=>{if(t.endsWith('T00:00')||i===0)g+=`<line x1="${X(i)}" x2="${X(i)}" y1="${P.t}" y2="${H-P.b}" stroke="var(--line)" stroke-dasharray="3 3"/>`;if(i%3===0)g+=`<text x="${X(i)}" y="${H-8}" text-anchor="middle">${esc(t.endsWith('T00:00')?t.slice(5,10).replace('-','/'):t.slice(11,13))}</text>`});
+  for(const s of ser){const m=new Map(s.hourly.map(h=>[h.time,h.temp]));let p='';
+    times.forEach((t,i)=>{const v=m.get(t);if(v==null)return;p+=(p&&m.get(times[i-1])!=null?'L':'M')+X(i).toFixed(1)+','+Y(v).toFixed(1)});
+    g+=`<path d="${p}" fill="none" stroke="${COLORS[s.id]}" stroke-width="2"><title>${s.name}</title></path>`}
+  box.innerHTML=`<div class="scroll"><svg width="${W}" height="${H}">${g}</svg></div>`;
+}
+addEventListener('resize',()=>{clearTimeout(window._rz);window._rz=setTimeout(chart,150)});
+try{const l=JSON.parse(localStorage.lastLoc||'null');if(l)pick(l)}catch{}
+</script>
+</body>
+</html>
